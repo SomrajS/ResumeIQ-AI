@@ -668,7 +668,7 @@ function App() {
               onClick={handleDownload}
             >
 
-              â†“ Download PDF Report
+              {"\u2193"} Download PDF Report
 
             </button>
 
