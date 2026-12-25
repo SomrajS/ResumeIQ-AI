@@ -47,3 +47,5 @@ uploads/
 # Coverage files
 .coverage
 coverage/
+
+backend/database_sqlite_backup.py

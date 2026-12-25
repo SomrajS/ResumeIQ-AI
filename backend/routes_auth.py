@@ -1,5 +1,5 @@
-
-import sqlite3
+﻿
+import psycopg
 
 from fastapi import (
     APIRouter,
@@ -122,7 +122,7 @@ def register(
             hashed_password
         )
 
-    except sqlite3.IntegrityError:
+    except psycopg.errors.UniqueViolation:
 
         raise HTTPException(
             status_code=409,
@@ -235,3 +235,4 @@ def current_user(
         "user": user,
         "status": "success"
     }
+

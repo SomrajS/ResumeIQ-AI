@@ -1,4 +1,11 @@
 
+import os
+import re
+import pymupdf
+
+from pathlib import Path
+from dotenv import load_dotenv
+
 from fastapi import (
     FastAPI,
     UploadFile,
@@ -11,12 +18,10 @@ from fastapi import (
 
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 
 from error_handlers import rate_limit_handler
 from slowapi.errors import RateLimitExceeded
-
-import pymupdf
-import re
 
 from analyzer import analyze_resume
 
@@ -37,10 +42,129 @@ from rate_limiter import limiter
 
 
 # =====================================
+# ENVIRONMENT CONFIGURATION
+# =====================================
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+MAX_FILE_SIZE = 5 * 1024 * 1024
+MAX_REQUEST_SIZE = 6 * 1024 * 1024
+MAX_PDF_PAGES = 20
+MAX_RESUME_LENGTH = 30000
+MAX_JD_LENGTH = 15000
+
+FRONTEND_URL = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+
+allowed_origins = [
+    "http://localhost:5173",
+    "http://localhost:4173"
+]
+
+if FRONTEND_URL:
+    allowed_origins.append(FRONTEND_URL)
+
+
+# =====================================
+# REQUEST SIZE PROTECTION
+# =====================================
+
+class RequestSizeLimitMiddleware:
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        if scope["path"] not in (
+            "/extract-resume",
+            "/analyze-resume"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+
+        content_length = headers.get(b"content-length")
+
+        if content_length is not None:
+            try:
+                size = int(content_length)
+                if size < 0:
+                    raise ValueError()
+            except ValueError:
+                response = JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid request size."}
+                )
+                await response(scope, receive, send)
+                return
+
+            if size > MAX_REQUEST_SIZE:
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request is too large."}
+                )
+                await response(scope, receive, send)
+                return
+
+        body = bytearray()
+
+        while True:
+
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            if message["type"] != "http.request":
+                continue
+
+            chunk = message.get("body", b"")
+
+            if len(body) + len(chunk) > MAX_REQUEST_SIZE:
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request is too large."}
+                )
+                await response(scope, receive, send)
+                return
+
+            body.extend(chunk)
+
+            if not message.get("more_body", False):
+                break
+
+        delivered = False
+
+        async def replay_receive():
+            nonlocal delivered
+
+            if not delivered:
+                delivered = True
+                return {
+                    "type": "http.request",
+                    "body": bytes(body),
+                    "more_body": False
+                }
+
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+
+# =====================================
 # INITIALIZE APPLICATION
 # =====================================
 
-app = FastAPI(title="ResumeIQ AI Backend")
+app = FastAPI(
+    title="ResumeIQ AI Backend",
+    version="1.0.0",
+    description="AI-powered resume analysis API"
+)
 
 
 # =====================================
@@ -70,15 +194,17 @@ app.include_router(auth_router)
 
 
 # =====================================
-# CORS CONFIGURATION
+# MIDDLEWARE CONFIGURATION
 # =====================================
+
+app.add_middleware(RequestSizeLimitMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:4173"],
+    allow_origins=allowed_origins,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"]
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"]
 )
 
 
@@ -91,7 +217,21 @@ def home():
 
     return {
         "message": "ResumeIQ AI Backend is running!",
-        "status": "success"
+        "status": "success",
+        "version": "1.0.0"
+    }
+
+
+# =====================================
+# HEALTH CHECK API
+# =====================================
+
+@app.get("/health")
+def health_check():
+
+    return {
+        "status": "healthy",
+        "service": "ResumeIQ AI Backend"
     }
 
 
@@ -99,25 +239,7 @@ def home():
 # PDF TEXT EXTRACTION
 # =====================================
 
-async def extract_pdf(file):
-
-    if not (file.filename or "").lower().endswith(".pdf"):
-
-        raise HTTPException(
-            status_code=400,
-            detail="Please upload a PDF file."
-        )
-
-    contents = await file.read(
-        5 * 1024 * 1024 + 1
-    )
-
-    if len(contents) > 5 * 1024 * 1024:
-
-        raise HTTPException(
-            status_code=413,
-            detail="Maximum file size is 5 MB."
-        )
+def read_pdf_text(contents):
 
     try:
 
@@ -127,37 +249,73 @@ async def extract_pdf(file):
         ) as document:
 
             if document.needs_pass:
-
                 raise HTTPException(
                     status_code=400,
                     detail="Password-protected PDFs are not supported."
                 )
 
-            text = ""
+            if document.page_count > MAX_PDF_PAGES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="PDF must contain no more than 20 pages."
+                )
+
+            pages = []
 
             for page in document:
+                pages.append(page.get_text())
 
-                text += page.get_text() + "\n"
+            return "\n".join(pages)
 
     except HTTPException:
-
         raise
 
     except Exception:
-
         raise HTTPException(
             status_code=400,
             detail="Unable to read the PDF file."
         )
 
-    if not text.strip():
 
-        raise HTTPException(
-            status_code=400,
-            detail="No readable text found in the PDF."
+async def extract_pdf(file):
+
+    try:
+
+        if not (file.filename or "").lower().endswith(".pdf"):
+            raise HTTPException(
+                status_code=400,
+                detail="Please upload a PDF file."
+            )
+
+        contents = await file.read(MAX_FILE_SIZE + 1)
+
+        if len(contents) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail="Maximum file size is 5 MB."
+            )
+
+        if not contents.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid PDF file."
+            )
+
+        text = await run_in_threadpool(
+            read_pdf_text,
+            contents
         )
 
-    return text
+        if not text.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="No readable text found in the PDF."
+            )
+
+        return text
+
+    finally:
+        await file.close()
 
 
 # =====================================
@@ -196,14 +354,12 @@ async def analyze(
 ):
 
     if not job_description.strip():
-
         raise HTTPException(
             status_code=400,
             detail="Job description is required."
         )
 
-    if len(job_description) > 15000:
-
+    if len(job_description) > MAX_JD_LENGTH:
         raise HTTPException(
             status_code=400,
             detail="Job description is too long."
@@ -243,7 +399,7 @@ async def analyze(
 
         analysis = await run_in_threadpool(
             analyze_resume,
-            clean_text[:30000],
+            clean_text[:MAX_RESUME_LENGTH],
             job_description
         )
 
@@ -266,15 +422,15 @@ async def analyze(
         )
 
 
-    # SAVE ANALYSIS TO DATABASE
+    # SAVE ANALYSIS TO POSTGRESQL
 
     analysis_id = None
-
     saved_to_history = False
 
     try:
 
-        analysis_id = save_analysis(
+        analysis_id = await run_in_threadpool(
+            save_analysis,
             file.filename,
             word_count,
             analysis,
@@ -344,7 +500,6 @@ def history_details(
     )
 
     if report is None:
-
         raise HTTPException(
             status_code=404,
             detail="Analysis report not found."
@@ -371,7 +526,6 @@ def remove_history(
     )
 
     if not deleted:
-
         raise HTTPException(
             status_code=404,
             detail="Analysis report not found."
