@@ -522,7 +522,7 @@ function App() {
 
               <small>
 
-                PDF only · Maximum 5 MB
+                PDF only Â· Maximum 5 MB
 
               </small>
 
@@ -555,15 +555,15 @@ function App() {
         </div>
 
         <p className="privacy-note">
-
-          Resume text and the job description are sent
-          to Google Gemini for AI analysis.
-          Generated reports are saved in your account's
-          analysis history.
-          Remove sensitive personal information
-          before uploading.
-
-        </p>
+  ResumeIQ AI is a portfolio demonstration project.
+  Resume text and job descriptions are sent to Google Gemini
+  for AI analysis. Free-tier AI services may use submitted
+  content to improve their services.
+  Generated reports and filenames are stored in your account's
+  analysis history and can be deleted from the History section.
+  Please use anonymized or sample resumes only.
+  Do not upload confidential or sensitive personal information.
+</p>
 
         <button
           className="analyze-btn"
@@ -668,7 +668,7 @@ function App() {
               onClick={handleDownload}
             >
 
-              ↓ Download PDF Report
+              â†“ Download PDF Report
 
             </button>
 
@@ -795,7 +795,7 @@ function App() {
 
                     <li key={index}>
 
-                      ✓ {skill}
+                      âœ“ {skill}
 
                     </li>
 
@@ -818,7 +818,7 @@ function App() {
 
                     <li key={index}>
 
-                      ✕ {skill}
+                      âœ• {skill}
 
                     </li>
 
@@ -1065,7 +1065,7 @@ function App() {
 
       <footer>
 
-        © 2026 ResumeIQ AI
+        Â© 2026 ResumeIQ AI
 
       </footer>
 

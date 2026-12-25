@@ -39,6 +39,7 @@ from routes_auth import (
 )
 
 from rate_limiter import limiter
+from ai_quota import init_ai_quota, reserve_ai_usage
 
 
 # =====================================
@@ -184,6 +185,7 @@ app.add_exception_handler(
 # =====================================
 
 init_db()
+init_ai_quota()
 
 
 # =====================================
@@ -387,6 +389,13 @@ async def analyze(
         clean_text
     )
 
+
+    # CHECK DAILY AI USAGE LIMIT
+
+    await run_in_threadpool(
+        reserve_ai_usage,
+        user["id"]
+    )
 
     # GEMINI AI ANALYSIS
 
